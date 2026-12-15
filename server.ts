@@ -1,5 +1,4 @@
 import express from 'express';
-import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
@@ -19,7 +18,7 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
-  app.use(cors());
+  // Same-origin API; no cross-origin access by default.
   app.use(express.json({ limit: '10mb' }));
 
   // Sync user and fetch vault files
@@ -32,7 +31,7 @@ async function startServer() {
       res.json({ user: userRecord, files });
     } catch (error: any) {
       console.error('Failed to fetch vault files:', error);
-      res.status(500).json({ error: error.message || 'Failed to fetch vault files' });
+      res.status(500).json({ error: 'Failed to fetch vault files' });
     }
   });
 
@@ -42,12 +41,21 @@ async function startServer() {
       const uid = req.user!.uid;
       const email = req.user!.email || 'user@skvault.io';
       const userRecord = await getOrCreateUser(uid, email);
-      const file = await upsertUserFile(userRecord.id, req.body);
+      const body = req.body;
+      const fields = ['id', 'name', 'size', 'date', 'category', 'retention', 'retentionColor', 'icon'];
+      if (!body || fields.some(k => typeof body[k] !== 'string' || body[k].length > 1024 || !body[k].length) ||
+          !Number.isSafeInteger(body.sizeBytes) || body.sizeBytes < 0 ||
+          !Number.isSafeInteger(body.timestamp) || body.timestamp < 0 ||
+          (body.thumb !== null && (typeof body.thumb !== 'string' || body.thumb.length > 2000000)) ||
+          ['checksum', 'mimeType'].some(k => body[k] != null && (typeof body[k] !== 'string' || body[k].length > 1024))) {
+        return res.status(400).json({ error: 'Invalid file metadata' });
+      }
+      const file = await upsertUserFile(userRecord.id, body);
       await createAuditLog(userRecord.id, 'FILE_PRESERVED', `Preserved file ${req.body.name}`);
       res.json({ file });
     } catch (error: any) {
       console.error('Failed to save vault file:', error);
-      res.status(500).json({ error: error.message || 'Failed to save vault file' });
+      res.status(500).json({ error: 'Failed to save vault file' });
     }
   });
 
@@ -58,7 +66,8 @@ async function startServer() {
       const email = req.user!.email || 'user@skvault.io';
       const userRecord = await getOrCreateUser(uid, email);
       const { fileIds } = req.body;
-      if (Array.isArray(fileIds) && fileIds.length > 0) {
+      if (!Array.isArray(fileIds) || fileIds.length > 100 || fileIds.some(id => typeof id !== 'string' || !id.length || id.length > 1024)) return res.status(400).json({ error: 'Invalid file IDs' });
+      if (fileIds.length > 0) {
         await deleteUserFiles(userRecord.id, fileIds);
         await createAuditLog(
           userRecord.id,
@@ -69,7 +78,7 @@ async function startServer() {
       res.json({ success: true });
     } catch (error: any) {
       console.error('Failed to delete vault files:', error);
-      res.status(500).json({ error: error.message || 'Failed to delete vault files' });
+      res.status(500).json({ error: 'Failed to delete vault files' });
     }
   });
 
@@ -83,7 +92,7 @@ async function startServer() {
       res.json({ logs });
     } catch (error: any) {
       console.error('Failed to load audit logs:', error);
-      res.status(500).json({ error: error.message || 'Failed to load audit logs' });
+      res.status(500).json({ error: 'Failed to load audit logs' });
     }
   });
 
