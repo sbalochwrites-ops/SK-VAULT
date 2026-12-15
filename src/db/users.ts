@@ -77,6 +77,7 @@ export async function upsertUserFile(
       })
       .onConflictDoUpdate({
         target: vaultFiles.id,
+        setWhere: eq(vaultFiles.userId, userId),
         set: {
           name: fileData.name,
           size: fileData.size,
@@ -87,6 +88,7 @@ export async function upsertUserFile(
       })
       .returning();
 
+    if (!result[0]) throw new Error('File update not permitted.');
     return result[0];
   } catch (error) {
     console.error('Database query failed in upsertUserFile:', error);
