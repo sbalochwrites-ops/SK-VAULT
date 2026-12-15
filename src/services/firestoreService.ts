@@ -1,30 +1,38 @@
 import { 
   collection, 
-  getDocs, 
   setDoc, 
   deleteDoc, 
   doc, 
   onSnapshot 
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 import { VaultFile } from '../types';
 import { INITIAL_FILES } from '../data/initialFiles';
 
-const FILES_COLLECTION = 'files';
+const filesPath = () => {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Authentication required');
+  return ['users', uid, 'files'] as const;
+};
 
 export const subscribeToVaultFiles = (
   onFilesUpdate: (files: VaultFile[]) => void,
   onError?: (err: Error) => void
 ) => {
+  let stop: (() => void) | undefined;
+  const stopAuth = onAuthStateChanged(auth, (user) => {
+    stop?.();
+    onFilesUpdate([]);
+    if (!user) return;
   try {
-    const colRef = collection(db, FILES_COLLECTION);
-    return onSnapshot(
+    const colRef = collection(db, ...filesPath());
+    stop = onSnapshot(
       colRef,
       (snapshot) => {
         if (snapshot.empty) {
           // If Firestore is empty, seed with INITIAL_FILES so the user has immediate data
-          seedInitialFiles().catch(console.error);
-          onFilesUpdate(INITIAL_FILES);
+          onFilesUpdate([]);
           return;
         }
         const loaded: VaultFile[] = [];
@@ -44,14 +52,15 @@ export const subscribeToVaultFiles = (
   } catch (err: any) {
     console.warn('Firestore subscription failed:', err);
     if (onError) onError(err);
-    return () => {};
   }
+  });
+  return () => { stop?.(); stopAuth(); };
 };
 
 export const seedInitialFiles = async () => {
   try {
     for (const file of INITIAL_FILES) {
-      const fileRef = doc(db, FILES_COLLECTION, file.id);
+      const fileRef = doc(db, ...filesPath(), file.id);
       await setDoc(fileRef, file, { merge: true });
     }
   } catch (err) {
@@ -61,7 +70,7 @@ export const seedInitialFiles = async () => {
 
 export const saveVaultFile = async (file: VaultFile): Promise<void> => {
   try {
-    const fileRef = doc(db, FILES_COLLECTION, file.id);
+    const fileRef = doc(db, ...filesPath(), file.id);
     await setDoc(fileRef, file, { merge: true });
   } catch (err) {
     console.error('Error saving file to Firestore:', err);
@@ -71,7 +80,7 @@ export const saveVaultFile = async (file: VaultFile): Promise<void> => {
 
 export const deleteVaultFileFromFirestore = async (fileId: string): Promise<void> => {
   try {
-    const fileRef = doc(db, FILES_COLLECTION, fileId);
+    const fileRef = doc(db, ...filesPath(), fileId);
     await deleteDoc(fileRef);
   } catch (err) {
     console.error('Error deleting file from Firestore:', err);
@@ -82,7 +91,7 @@ export const deleteVaultFileFromFirestore = async (fileId: string): Promise<void
 export const deleteBatchVaultFilesFromFirestore = async (fileIds: string[]): Promise<void> => {
   try {
     await Promise.all(
-      fileIds.map((id) => deleteDoc(doc(db, FILES_COLLECTION, id)))
+      fileIds.map((id) => deleteDoc(doc(db, ...filesPath(), id)))
     );
   } catch (err) {
     console.error('Error batch deleting files from Firestore:', err);
