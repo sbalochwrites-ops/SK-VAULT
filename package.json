@@ -8,6 +8,7 @@
     "start": "node server.ts",
     "build": "tsc && vite build",
     "lint": "tsc --noEmit",
+    "test:rules": "firebase emulators:exec --only firestore \"node test-rules.cjs\"",
     "preview": "vite preview --port 3000"
   },
   "dependencies": {
