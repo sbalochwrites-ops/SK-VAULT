@@ -1,0 +1,31 @@
+name: Free Firestore emulator security verification
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/free-firestore-rules-2026-12-21']
+    paths: ['.github/workflows/verify-firestore-local.yml']
+permissions:
+  contents: read
+jobs:
+  local-rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:8088
+      GCLOUD_PROJECT: demo-sk-vault
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Run isolated synthetic emulator rules tests
+        run: npx --yes firebase-tools@16.0.0 emulators:exec --project demo-sk-vault --only firestore "node test-rules.cjs"
+      - name: No cloud deployment
+        run: echo 'Synthetic emulator only; no production data, credentials or cloud deploy.'
