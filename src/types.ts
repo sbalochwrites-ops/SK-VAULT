@@ -15,6 +15,7 @@ export interface VaultFile {
   icon: 'photo' | 'video' | 'doc';
   checksum?: string;
   mimeType?: string;
+  userId?: string;
 }
 
 export interface UploadingItem {

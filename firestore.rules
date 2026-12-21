@@ -1,8 +1,142 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following data structures:
+    //
+    // Collection: /users/{userId}
+    // Document ID: Matches request.auth.uid
+    // Fields:
+    //   - User profile settings and metadata owned strictly by request.auth.uid
+    //
+    // Collection: /users/{userId}/files/{fileId} (Primary Location)
+    // Document ID: Alphanumeric string with dashes, underscores, dots (1..128 chars)
+    // Fields:
+    //   - name: string (1..300 chars, required) - file display name
+    //   - size: string (1..50 chars, required) - formatted human-readable size
+    //   - sizeBytes: number >= 0 (required) - file size in bytes
+    //   - category: string in ['photos', 'videos', 'documents', 'audio', 'other', 'Photos', 'Videos', 'Documents', 'Audio', 'Other'] (required)
+    //   - date: string (1..50 chars, required) - file date string
+    //   - timestamp: number or timestamp (required) - upload / creation epoch or timestamp
+    //   - userId: string matching request.auth.uid (required, immutable)
+    //   - id: string (1..128 chars, optional) - local file identifier
+    //   - retention: string (1..50 chars, optional) - retention policy label
+    //   - retentionColor: string in ['forever', 'long', 'medium', 'short'] (optional)
+    //   - thumb: string <= 2048 chars or null (optional) - thumbnail image URL
+    //   - icon: string in ['photo', 'video', 'doc'] (optional)
+    //   - checksum: string <= 128 chars (optional) - cryptographic hash
+    //   - mimeType: string <= 100 chars (optional) - content MIME type
+    //   - starred: bool (optional) - favorite / starred status
+    //   - url: string <= 2048 chars (optional) - download / storage URL
+    //   - createdAt: timestamp or number (optional)
+    //   - updatedAt: timestamp or number (optional)
+    //
+    // Collection: /files/{fileId} (Secondary / Legacy direct collection)
+    // Document ID: Alphanumeric string with dashes, underscores, dots (1..128 chars)
+    // Fields:
+    //   - Identical schema to /users/{userId}/files/{fileId} with required userId
+    //
+    // ===============================================================
+
+    // Default deny catch-all: reject any unhandled or unmatched paths
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Domain validator for Vault File: invoked on both create and update
+    function isValidVaultFile(data) {
+      return data.keys().hasAll(['name', 'size', 'sizeBytes', 'category', 'date', 'timestamp', 'userId']) &&
+             data.keys().hasOnly([
+               'id', 'name', 'size', 'sizeBytes', 'category', 'date', 'timestamp',
+               'retention', 'retentionColor', 'thumb', 'icon', 'checksum', 'mimeType',
+               'userId', 'starred', 'url', 'createdAt', 'updatedAt'
+             ]) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 300 &&
+             data.size is string && data.size.size() >= 1 && data.size.size() <= 50 &&
+             data.sizeBytes is number && data.sizeBytes >= 0 &&
+             data.category is string && (data.category in ['photos', 'videos', 'documents', 'audio', 'other', 'Photos', 'Videos', 'Documents', 'Audio', 'Other']) &&
+             data.date is string && data.date.size() >= 1 && data.date.size() <= 50 &&
+             (data.timestamp is number || data.timestamp is timestamp) &&
+             data.userId is string && data.userId == request.auth.uid &&
+             (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+             (!('retention' in data) || (data.retention is string && data.retention.size() >= 1 && data.retention.size() <= 50)) &&
+             (!('retentionColor' in data) || (data.retentionColor in ['forever', 'long', 'medium', 'short'])) &&
+             (!('thumb' in data) || data.thumb == null || (data.thumb is string && data.thumb.size() <= 2048)) &&
+             (!('icon' in data) || (data.icon in ['photo', 'video', 'doc'])) &&
+             (!('checksum' in data) || (data.checksum is string && data.checksum.size() <= 128)) &&
+             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 100)) &&
+             (!('starred' in data) || data.starred is bool) &&
+             (!('url' in data) || (data.url is string && data.url.size() <= 2048)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp || data.createdAt is number)) &&
+             (!('updatedAt' in data) || (data.updatedAt is timestamp || data.updatedAt is number));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile and scoped files subcollection
+    match /users/{userId} {
+      allow get, list, create, update, delete: if isSignedIn() && request.auth.uid == userId;
+
+      match /files/{fileId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         isValidId(fileId) &&
+                         isValidVaultFile(incoming());
+
+        allow update: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         isValidVaultFile(incoming());
+
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+    }
+
+    // Secondary / legacy root collection
+    match /files/{fileId} {
+      allow get, list: if isSignedIn() && resource != null && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       incoming().userId == request.auth.uid &&
+                       isValidId(fileId) &&
+                       isValidVaultFile(incoming());
+
+      allow update: if isSignedIn() &&
+                       existing() != null &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidVaultFile(incoming());
+
+      allow delete: if isSignedIn() && resource != null && resource.data.userId == request.auth.uid;
     }
   }
 }

@@ -87,9 +87,36 @@ export default function App() {
   useEffect(() => {
     document.documentElement.style.background = "#070a14";
 
+    let unsubscribeFirestore: (() => void) | null = null;
+
+    const startFirestoreSubscription = (uid?: string) => {
+      if (unsubscribeFirestore) {
+        unsubscribeFirestore();
+      }
+      unsubscribeFirestore = subscribeToVaultFiles(
+        (loadedFiles) => {
+          if (loadedFiles && loadedFiles.length > 0) {
+            setFiles(loadedFiles);
+          }
+          setFirestoreStatus('synced');
+        },
+        (err) => {
+          console.warn('Using local fallback for vault files:', err);
+          setFirestoreStatus('local');
+        },
+        uid
+      );
+    };
+
+    // Start initial subscription
+    startFirestoreSubscription();
+
     const unsubAuth = initAuth((user) => {
       if (user?.email) {
         setEmail(user.email);
+      }
+      if (user?.uid) {
+        startFirestoreSubscription(user.uid);
       }
       fetchVaultFilesFromSql().then((sqlFiles) => {
         if (sqlFiles && sqlFiles.length > 0) {
@@ -98,22 +125,8 @@ export default function App() {
       });
     });
 
-    // Real-time Firestore sync
-    const unsubscribe = subscribeToVaultFiles(
-      (loadedFiles) => {
-        if (loadedFiles && loadedFiles.length > 0) {
-          setFiles(loadedFiles);
-        }
-        setFirestoreStatus('synced');
-      },
-      (err) => {
-        console.warn('Using local fallback for vault files:', err);
-        setFirestoreStatus('local');
-      }
-    );
-
     return () => {
-      if (unsubscribe) unsubscribe();
+      if (unsubscribeFirestore) unsubscribeFirestore();
       if (unsubAuth) unsubAuth();
     };
   }, []);

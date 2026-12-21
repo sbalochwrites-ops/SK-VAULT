@@ -4,9 +4,12 @@ import {
   setDoc, 
   deleteDoc, 
   doc, 
-  onSnapshot 
+  onSnapshot,
+  query,
+  where,
+  Unsubscribe
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, auth } from '../lib/firebase';
 import { VaultFile } from '../types';
 import { INITIAL_FILES } from '../data/initialFiles';
 
@@ -14,17 +17,30 @@ const FILES_COLLECTION = 'files';
 
 export const subscribeToVaultFiles = (
   onFilesUpdate: (files: VaultFile[]) => void,
-  onError?: (err: Error) => void
-) => {
+  onError?: (err: Error) => void,
+  userId?: string
+): Unsubscribe => {
   try {
-    const colRef = collection(db, FILES_COLLECTION);
+    const currentUid = userId || auth.currentUser?.uid;
+    if (!currentUid) {
+      // Unauthenticated fallback - deliver local mock state safely without firing permission-denied
+      onFilesUpdate(INITIAL_FILES);
+      return () => {};
+    }
+
+    // Query files strictly scoped to the authenticated user's UID
+    const userFilesQuery = query(
+      collection(db, FILES_COLLECTION),
+      where('userId', '==', currentUid)
+    );
+
     return onSnapshot(
-      colRef,
+      userFilesQuery,
       (snapshot) => {
         if (snapshot.empty) {
-          // If Firestore is empty, seed with INITIAL_FILES so the user has immediate data
-          seedInitialFiles().catch(console.error);
-          onFilesUpdate(INITIAL_FILES);
+          // If Firestore is empty for this user, seed with initial files tagged with their UID
+          seedInitialFiles(currentUid).catch(console.error);
+          onFilesUpdate(INITIAL_FILES.map((f) => ({ ...f, userId: currentUid })));
           return;
         }
         const loaded: VaultFile[] = [];
@@ -48,11 +64,14 @@ export const subscribeToVaultFiles = (
   }
 };
 
-export const seedInitialFiles = async () => {
+export const seedInitialFiles = async (targetUserId?: string) => {
   try {
+    const uid = targetUserId || auth.currentUser?.uid;
+    if (!uid) return;
+
     for (const file of INITIAL_FILES) {
       const fileRef = doc(db, FILES_COLLECTION, file.id);
-      await setDoc(fileRef, file, { merge: true });
+      await setDoc(fileRef, { ...file, userId: uid }, { merge: true });
     }
   } catch (err) {
     console.warn('Could not seed initial files to Firestore:', err);
@@ -61,8 +80,10 @@ export const seedInitialFiles = async () => {
 
 export const saveVaultFile = async (file: VaultFile): Promise<void> => {
   try {
+    const uid = file.userId || auth.currentUser?.uid;
+    const fileWithUser: VaultFile = uid ? { ...file, userId: uid } : file;
     const fileRef = doc(db, FILES_COLLECTION, file.id);
-    await setDoc(fileRef, file, { merge: true });
+    await setDoc(fileRef, fileWithUser, { merge: true });
   } catch (err) {
     console.error('Error saving file to Firestore:', err);
     throw err;
